@@ -380,7 +380,6 @@ class UpdateNotice:
         release = latest_release()
         if not release or not newer(release["version"], self._current):
             return
-        self._release = release
         target = installed_app()
         if target is None and "/AppTranslocation/" in str(Path(sys.executable).resolve()):
             self._hint = "Move GMTCrewManager to Applications and open it from there, and it will update itself."
@@ -388,10 +387,13 @@ class UpdateNotice:
             try:
                 self._ready = prepare(release, self._folder)
                 self._target = target
-            except Exception:  # noqa: BLE001 - fall back to downloading by hand
+            except Exception:  # noqa: BLE001 - say a newer version is available instead
                 staging = self._folder / release["version"]
                 if not (staging / "failed").exists():
                     shutil.rmtree(staging, ignore_errors=True)
+        # Only now, once the download is done or has failed: a page loaded while it was under way would otherwise
+        # show the notice for an app that cannot update itself.
+        self._release = release
         self._show()
 
     def _show(self, *_) -> None:
