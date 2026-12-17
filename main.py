@@ -131,6 +131,8 @@ def main() -> None:
         services.stop()
         if notice:
             notice.install_on_exit()    # a downloaded update goes in place once this process has exited
+            if notice.installing:
+                os._exit(0)     # so that no thread still running can keep this process, and so the update, waiting
 
 
 if __name__ == "__main__":

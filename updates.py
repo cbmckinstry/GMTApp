@@ -248,8 +248,8 @@ start() {
 }
 fail() { rm -f "$staging/ready"; touch "$staging/failed"; start; exit 1; }
 i=0
-while kill -0 "$pid" 2>/dev/null; do
-  sleep 0.5; i=$((i + 1)); [ "$i" -gt 240 ] && fail
+while kill -0 "$pid" 2>/dev/null; do     # the app still running is not a failed update: try again next time
+  sleep 0.5; i=$((i + 1)); [ "$i" -gt 240 ] && { start; exit 1; }
 done
 old="$target.old-$$"
 mv "$target" "$old" || fail
@@ -273,6 +273,7 @@ function Fail {
   Start-App; exit 1
 }
 try { Wait-Process -Id $AppPid -Timeout 120 -ErrorAction SilentlyContinue } catch {}
+if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) { Start-App; exit 1 }  # still running: try again next time
 $old = "$Target.old"
 for ($i = 0; $i -lt 60; $i++) {
   try { if (Test-Path $old) { Remove-Item -Force $old }; Move-Item -Force $Target $old; break }
@@ -431,9 +432,20 @@ class UpdateNotice:
         self._dismissed = True
 
     def restart(self) -> None:
-        """Installs the update and starts it: the swap waits for this app to close, which it does now."""
+        """Installs the update and starts it: the swap waits for this app to close, which it does now.
+
+        The page calls this on a thread that, once it returns, hands the result back to the page and waits for the
+        page to take it. Closing the window first would leave that thread waiting forever and the app unable to
+        exit, so the window closes a moment after this returns."""
         if self._install(relaunch=True) and self._window is not None:
-            self._window.destroy()
+            closer = threading.Timer(0.5, self._window.destroy)
+            closer.daemon = True
+            closer.start()
+
+    @property
+    def installing(self) -> bool:
+        """True once the swap has started: the app must then exit, for it to go ahead."""
+        return self._started
 
     def install_on_exit(self) -> None:
         """Called as the app quits: puts a downloaded update in place, without starting it."""
