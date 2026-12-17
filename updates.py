@@ -350,6 +350,7 @@ class UpdateNotice:
         self._ready: Path | None = None     # the new app, downloaded and checked
         self._target: Path | None = None    # the installed app it replaces
         self._dismissed = False
+        self._hint = ""     # why it cannot update itself, if the user can fix that
         self._started = False
         self._lock = threading.Lock()
         self._window = None
@@ -381,6 +382,8 @@ class UpdateNotice:
             return
         self._release = release
         target = installed_app()
+        if target is None and "/AppTranslocation/" in str(Path(sys.executable).resolve()):
+            self._hint = "Move GMTCrewManager to Applications and open it from there, and it will update itself."
         if target is not None:
             try:
                 self._ready = prepare(release, self._folder)
@@ -399,7 +402,7 @@ class UpdateNotice:
             text = f"Version {version} is ready. It will be installed when you quit, or restart now."
             primary, action = "Restart now", "restart"
         else:
-            text = f"Version {version} is available. You have {self._current}."
+            text = f"Version {version} is available. You have {self._current}." + (" " + self._hint if self._hint else "")
             primary, action = "Download", "download"
         try:
             url = self._window.get_current_url() or ""
