@@ -14,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 
+from updates import UpdateNotice
+
 APP_NAME = "GMTCrewManager"
 OLD_APP_NAME = "Pre-Clustering"  # the app's name before; its data folder is moved over on first launch
 
@@ -114,9 +116,13 @@ def main() -> None:
 
     base = resource_dir()
     services = Services(base)
+    # Only a built app checks for a newer release: run from source, VERSION is not the released number.
+    notice = UpdateNotice(version(base)) if getattr(sys, "frozen", False) else None
     window = webview.create_window(f"{APP_NAME} {version(base)}",
                                    html=STARTING_PAGE.format(title=APP_NAME, message="Starting…"),
-                                   width=1280, height=900, min_size=(800, 600))
+                                   width=1280, height=900, min_size=(800, 600), js_api=notice)
+    if notice:
+        notice.attach(window)
     try:
         webview.start(services.start, window)    # runs services.start on a background thread
     finally:

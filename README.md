@@ -19,6 +19,8 @@ GMTCrewManager-<version>/
 ```
 
 To update, replace the app with the newer one. Saved results are kept outside the app, so they survive updates.
+The app checks for a newer release when it starts and, if there is one, shows a notice with a button that opens
+the download page (`updates.py`; built apps only).
 On Mac you can move the app to **Applications**. On Windows the app unpacks itself each time it starts, so it
 takes a few seconds to open.
 
@@ -95,3 +97,4 @@ runs on the kind of system it was made on.
 | `packaging/app-icon.png` | The app icon; replace it with a square 1024 x 1024 PNG for a sharp icon |
 | `.github/workflows/release.yml` | Builds every system and publishes releases |
 | `VERSION` | The version number shown in the window title |
+| `updates.py` | Checks GitHub for a newer release and shows the notice |
