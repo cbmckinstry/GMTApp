@@ -2,15 +2,14 @@
 
 At startup the app asks GitHub for the latest release in the public download repository. If it is newer than this
 version, it downloads that release's build for this system in the background, checks it against the SHA-256 GitHub
-reports for that file and unpacks it into the data folder. The page then offers to restart into it; otherwise it is put in
-place when the app quits. A small helper does the swap once the app has exited: the new app goes exactly where the
+reports for that file and unpacks it into the data folder. The page then offers Install (now, reopening the app) or Later (it
+is put in place when the app quits). A small helper does the swap once the app has exited: the new app goes exactly where the
 old one was, so a Dock or taskbar shortcut keeps working, and saved results (kept outside the app) are untouched.
 
 If the update cannot be installed this way (the app's folder is not writable, macOS runs it from a read-only copy,
-the release has no build for this system, or the download fails its check), the page instead only says that a newer
-version is available (and, if the app is running from a read-only copy, to move it to Applications); nothing opens
-in the browser. Any failure leaves the installed app as
-it is.
+the release has no build for this system, or the download fails its check), the page shows nothing, except that an app
+running from macOS's read-only copy says to move it to Applications. Nothing ever opens in the browser, and any
+failure leaves the installed app as it is.
 """
 from __future__ import annotations
 
@@ -401,11 +400,13 @@ class UpdateNotice:
             return
         version = self._release["version"]
         if self._ready:
-            text = f"Version {version} is ready. It will be installed when you quit, or restart now."
-            close, primary, action = "Later", "Restart now", "restart"
-        else:   # it cannot update itself: say so, and nothing else
-            text = f"Version {version} is available. You have {self._current}." + (" " + self._hint if self._hint else "")
+            text = f"Version {version} is ready to install."
+            close, primary, action = "Later", "Install", "restart"
+        elif self._hint:    # it cannot update itself, for a reason the user can fix
+            text = f"Version {version} is available. {self._hint}"
             close, primary, action = "OK", None, None
+        else:               # it cannot update itself: nothing to offer, so nothing to show
+            return
         try:
             url = self._window.get_current_url() or ""
             if url.startswith("http://127.0.0.1:"):     # the app's own pages, not the starting screen
@@ -430,7 +431,7 @@ class UpdateNotice:
         self._dismissed = True
 
     def restart(self) -> None:
-        """Installs the update and starts it: the swap waits for this app to close, which it does now.
+        """Install: puts the update in place and opens it. The swap waits for this app to close, which it does now.
 
         The page calls this on a thread that, once it returns, hands the result back to the page and waits for the
         page to take it. Closing the window first would leave that thread waiting forever and the app unable to

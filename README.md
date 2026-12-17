@@ -11,10 +11,10 @@ GMTDownload repository), which offers the one file for your system: a zip holdin
 it needs. Saved results are kept outside the app, so they survive updates.
 
 After that the app updates itself (`updates.py`; built apps only). When it opens it checks for a newer release and
-downloads it in the background; the update goes in place when the app quits (or at once, with **Restart now**),
-in the same spot, so a Dock or taskbar shortcut keeps working. If it cannot (for example the app's folder is not
-writable, or on a Mac it was opened straight from Downloads), it only shows a notice that a newer version is available
-(on a Mac opened from Downloads, also to move it to Applications).
+downloads it in the background; then offers **Install** or **Later**. Install puts the
+update in place and reopens the app; with Later it goes in place when the app quits. Either way it goes in the same
+spot, so a Dock or taskbar shortcut keeps working. If the app cannot update itself (for example its folder is not
+writable) it shows nothing, except on a Mac opened straight from Downloads, where it says to move it to Applications.
 On Mac you can move the app to **Applications**. On Windows the app unpacks itself each time it starts, so it
 takes a few seconds to open.
 
