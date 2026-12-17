@@ -1,0 +1,63 @@
+# Builds and checks the app on one system and attaches it to the run, packed as <os>.tgz. Called by release.yml.
+name: Build one system
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner to build on, which decides the system built for
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    env:
+      APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      # core/ is a git submodule. If the core repository is private, add a token that can read it as the
+      # CORE_TOKEN secret; for a public core repository the default token is enough.
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          token: ${{ secrets.CORE_TOKEN || github.token }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: python -m pip install -r requirements.txt
+
+      # On Linux pywebview draws the window with Qt.
+      - name: Linux window libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
+          python -m pip install "pywebview[qt]"
+
+      - name: Build
+        run: python packaging/build.py
+
+      # Runs the solver and the page with this build's own Java runtime, so a system that breaks them fails here.
+      - name: Check the build
+        run: python packaging/smoke_test.py
+
+      # Artifacts lose file permissions and the links inside a Mac app, so each build travels as a tar file.
+      # COPYFILE_DISABLE: macOS's tar leaves out its file metadata, which would otherwise unpack on Linux as extra
+      # files inside the Mac app and break its signature.
+      - name: Pack for transfer
+        run: tar -czf ${{ inputs.os }}.tgz -C dist .
+        env:
+          COPYFILE_DISABLE: 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.os }}
+          path: ${{ inputs.os }}.tgz

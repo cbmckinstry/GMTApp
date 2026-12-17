@@ -1,6 +1,12 @@
-# Builds the app on every system, then zips each system's app on its own. Pushing a tag like v1.2.0 publishes
-# those zips on a GitHub Release in the public download repository: its download page offers the one for the
-# visitor's system, and installed apps update themselves from them (updates.py).
+# Builds the app on every system (build.yml), then zips each system's app on its own. Pushing a tag like v1.2.0
+# publishes those zips on a GitHub Release in the public download repository: its download page offers the one for
+# the visitor's system, and installed apps update themselves from them (updates.py).
+#
+# GitHub's Apple Silicon Mac runners are short of capacity, so that build can wait a long time for one, or never get
+# one. The release does not wait for it: the other systems are published as soon as they are built, and the Apple
+# Silicon zip is added to the same release whenever its build finishes. Until then Apple Silicon Macs are offered the
+# Intel build on the download page, and their installed apps simply do not see the update yet.
+#
 # "Run workflow" on the Actions tab only builds (the zips, and one folder with every system, are attached to the run).
 name: Build and release
 
@@ -14,62 +20,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest       # Apple Silicon
-          - os: macos-15-intel     # Intel Macs
-          - os: windows-latest
-          - os: ubuntu-22.04
-    runs-on: ${{ matrix.os }}
-    env:
-      APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-    steps:
-      # core/ is a git submodule. If the core repository is private, add a token that can read it as the
-      # CORE_TOKEN secret; for a public core repository the default token is enough.
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-          token: ${{ secrets.CORE_TOKEN || github.token }}
+        os: [macos-15-intel, windows-latest, ubuntu-22.04]     # Intel Macs, Windows, Linux
+    uses: ./.github/workflows/build.yml
+    with:
+      os: ${{ matrix.os }}
+    secrets: inherit
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
+  build-apple-silicon:
+    uses: ./.github/workflows/build.yml
+    with:
+      os: macos-15
+    secrets: inherit
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install build tools
-        run: python -m pip install -r requirements.txt
-
-      # On Linux pywebview draws the window with Qt.
-      - name: Linux window libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
-          python -m pip install "pywebview[qt]"
-
-      - name: Build
-        run: python packaging/build.py
-
-      # Runs the solver and the page with this build's own Java runtime, so a system that breaks them fails here.
-      - name: Check the build
-        run: python packaging/smoke_test.py
-
-      # Artifacts lose file permissions and the links inside a Mac app, so each build travels as a tar file.
-      - name: Pack for transfer
-        run: tar -czf ${{ matrix.os }}.tgz -C dist .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.os }}
-          path: ${{ matrix.os }}.tgz
-
-  gather:
+  publish:
     needs: build
     if: ${{ !cancelled() }}
-    runs-on: macos-latest      # ditto zips Mac apps without breaking them
+    # Linux, whose machines are always free. zip -y keeps the links inside the Mac apps, so they unpack exactly as
+    # built.
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
@@ -79,18 +47,17 @@ jobs:
           merge-multiple: true
 
       - name: Put the builds in one folder and zip it
-        id: zip
         run: |
           mkdir dist
           for f in transfer/*.tgz; do tar -xzf "$f" -C dist; done
           folder=$(cd dist && ls -d GMTCrewManager-*/ | head -1)
           folder=${folder%/}
-          xattr -cr dist      # stray file metadata would make the Mac apps fail macOS's signature check
-          ditto -c -k --norsrc --noextattr --keepParent "dist/$folder" "dist/$folder.zip"
-          echo "file=dist/$folder.zip" >> "$GITHUB_OUTPUT"
+          find dist -name '._*' -delete     # macOS file metadata, in case any came along; it would break signatures
+          (cd dist && zip -qry "$folder.zip" "$folder")
 
       # One zip per system holding just its app: what people download, and what the app updates itself from
-      # (it checks each against the SHA-256 GitHub reports for it).
+      # (it checks each against the SHA-256 GitHub reports for it). Apple Silicon is included if its build happened
+      # to finish first; otherwise add-apple-silicon adds it.
       - name: Zip each system
         run: |
           folder=$(cd dist && ls -d GMTCrewManager-*/ | head -1)
@@ -99,7 +66,7 @@ jobs:
           mkdir dist/release
           zip_one() {     # subfolder, app in it, system key
             if [ -e "dist/$folder/$1/$2" ]; then
-              ditto -c -k --norsrc --noextattr --keepParent "dist/$folder/$1/$2" "dist/release/GMTCrewManager-$version-$3.zip"
+              (cd "dist/$folder/$1" && zip -qry "$OLDPWD/dist/release/GMTCrewManager-$version-$3.zip" "$2")
             fi
           }
           zip_one "Mac (Apple Silicon)" GMTCrewManager.app mac-arm64
@@ -117,6 +84,43 @@ jobs:
 
       # Releases go to the public download repository, so the source here can stay private. RELEASE_TOKEN is a
       # token that can write to it (fine-grained: Contents read and write on that repository).
+      - if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: cbmckinstry/GMTDownload
+          token: ${{ secrets.RELEASE_TOKEN }}
+          files: dist/release/*.zip
+
+  # Adds the Apple Silicon zip to the release once its build is done, however long it waited for a runner.
+  add-apple-silicon:
+    needs: [build-apple-silicon, publish]
+    if: ${{ !cancelled() && needs.build-apple-silicon.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-15
+          path: transfer
+
+      - name: Zip it
+        run: |
+          mkdir dist
+          tar -xzf transfer/macos-15.tgz -C dist
+          find dist -name '._*' -delete
+          folder=$(cd dist && ls -d GMTCrewManager-*/ | head -1)
+          folder=${folder%/}
+          version=${folder#GMTCrewManager-}
+          mkdir dist/release
+          (cd "dist/$folder/Mac (Apple Silicon)" && zip -qry "$OLDPWD/dist/release/GMTCrewManager-$version-mac-arm64.zip" GMTCrewManager.app)
+          ls -l dist/release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-silicon
+          path: dist/release/*.zip
+
       - if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
