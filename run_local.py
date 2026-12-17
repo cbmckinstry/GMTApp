@@ -19,7 +19,6 @@ ORTOOLS_DIR = PROJECT_DIR / "ortools"   # main.py puts the jars here on the solv
 os.chdir(PROJECT_DIR)
 sys.path.insert(0, str(PROJECT_DIR))
 
-
 def ortools_jars() -> list[Path]:
     """The OR-Tools jars, downloaded if missing. Empty if that fails: the solver then works without them."""
     try:
