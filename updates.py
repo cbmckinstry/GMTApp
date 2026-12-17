@@ -7,8 +7,9 @@ place when the app quits. A small helper does the swap once the app has exited: 
 old one was, so a Dock or taskbar shortcut keeps working, and saved results (kept outside the app) are untouched.
 
 If the update cannot be installed this way (the app's folder is not writable, macOS runs it from a read-only copy,
-the release has no build for this system, or the download fails its check), the page instead shows a notice with a
-button that opens the download page, and the user replaces the app by hand. Any failure leaves the installed app as
+the release has no build for this system, or the download fails its check), the page instead only says that a newer
+version is available (and, if the app is running from a read-only copy, to move it to Applications); nothing opens
+in the browser. Any failure leaves the installed app as
 it is.
 """
 from __future__ import annotations
@@ -25,7 +26,6 @@ import sys
 import tempfile
 import threading
 import urllib.request
-import webbrowser
 import zipfile
 from pathlib import Path
 
@@ -33,7 +33,6 @@ APP_NAME = "GMTCrewManager"
 REPOSITORY = "cbmckinstry/GMTDownload"
 LATEST_RELEASE = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases/latest"
-DOWNLOAD_PAGE = "https://cbmckinstry.github.io/GMTDownload/"     # the page people download the app from
 DOWNLOADS = f"https://github.com/{REPOSITORY}/releases/download/"   # every file we fetch must come from here
 CHECKSUMS = "SHA256SUMS.txt"
 TIMEOUT = 30    # seconds without data before a request gives up
@@ -330,8 +329,8 @@ NOTICE = """(function () {
     b.onclick = action;
     row.appendChild(b);
   }
-  button('Later', false, function () { box.remove(); window.pywebview.api.dismiss(); });
-  button(%(primary)s, true, function () { window.pywebview.api[%(action)s](); });
+  button(%(close)s, false, function () { box.remove(); window.pywebview.api.dismiss(); });
+  if (%(action)s) button(%(primary)s, true, function () { window.pywebview.api[%(action)s](); });
   box.appendChild(text);
   box.appendChild(row);
   document.body.appendChild(box);
@@ -401,15 +400,15 @@ class UpdateNotice:
         version = self._release["version"]
         if self._ready:
             text = f"Version {version} is ready. It will be installed when you quit, or restart now."
-            primary, action = "Restart now", "restart"
-        else:
+            close, primary, action = "Later", "Restart now", "restart"
+        else:   # it cannot update itself: say so, and nothing else
             text = f"Version {version} is available. You have {self._current}." + (" " + self._hint if self._hint else "")
-            primary, action = "Download", "download"
+            close, primary, action = "OK", None, None
         try:
             url = self._window.get_current_url() or ""
             if url.startswith("http://127.0.0.1:"):     # the app's own pages, not the starting screen
-                self._window.evaluate_js(NOTICE % {"text": json.dumps(text), "primary": json.dumps(primary),
-                                                   "action": json.dumps(action)})
+                self._window.evaluate_js(NOTICE % {"text": json.dumps(text), "close": json.dumps(close),
+                                                   "primary": json.dumps(primary), "action": json.dumps(action)})
         except Exception:  # noqa: BLE001 - a notice that cannot be shown is simply not shown
             pass
 
@@ -424,9 +423,6 @@ class UpdateNotice:
                 return False
             self._started = True
             return True
-
-    def download(self) -> None:
-        webbrowser.open(DOWNLOAD_PAGE)
 
     def dismiss(self) -> None:
         self._dismissed = True
