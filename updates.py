@@ -1,22 +1,41 @@
-"""Tells the user when a newer version of the app has been released.
+"""Keeps the built app up to date.
 
-At startup the built app asks GitHub for the latest release in the public download repository. If it is newer than
-this version, every page shows a small notice with a button that opens the release page in the browser, until the
-user closes it. Nothing is downloaded or installed: the user replaces the app as before. Any failure (offline, rate
-limited, an unexpected answer) leaves the app as it is, silently.
+At startup the app asks GitHub for the latest release in the public download repository. If it is newer than this
+version, it downloads that release's build for this system in the background, checks it against the release's
+SHA256SUMS.txt and unpacks it into the data folder. The page then offers to restart into it; otherwise it is put in
+place when the app quits. A small helper does the swap once the app has exited: the new app goes exactly where the
+old one was, so a Dock or taskbar shortcut keeps working, and saved results (kept outside the app) are untouched.
+
+If the update cannot be installed this way (the app's folder is not writable, macOS runs it from a read-only copy,
+the release has no build for this system, or the download fails its check), the page instead shows a notice with a
+button that opens the release page, and the user replaces the app by hand. Any failure leaves the installed app as
+it is.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import platform
 import re
+import shutil
 import ssl
+import subprocess
+import sys
+import tempfile
 import threading
 import urllib.request
 import webbrowser
+import zipfile
+from pathlib import Path
 
-LATEST_RELEASE = "https://api.github.com/repos/cbmckinstry/GMTDownload/releases/latest"
-RELEASES_PAGE = "https://github.com/cbmckinstry/GMTDownload/releases/latest"
-TIMEOUT = 10    # seconds
+APP_NAME = "GMTCrewManager"
+REPOSITORY = "cbmckinstry/GMTDownload"
+LATEST_RELEASE = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases/latest"
+DOWNLOADS = f"https://github.com/{REPOSITORY}/releases/download/"   # every file we fetch must come from here
+CHECKSUMS = "SHA256SUMS.txt"
+TIMEOUT = 30    # seconds without data before a request gives up
 
 
 def parse(version: str) -> tuple[int, ...] | None:
@@ -42,23 +61,243 @@ def _context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-def latest_release() -> tuple[str, str] | None:
-    """(version, page URL) of the latest release, or None if it cannot be found out."""
+def _open(url: str, accept: str = "application/octet-stream"):
+    request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": APP_NAME})
+    return urllib.request.urlopen(request, timeout=TIMEOUT, context=_context())
+
+
+# --- this system's build ---
+
+def system_key() -> str:
+    """Which build this is, as named in the release's files (the build that is running, also under Rosetta)."""
+    if sys.platform == "darwin":
+        return "mac-arm64" if platform.machine().lower() == "arm64" else "mac-x64"
+    return "windows" if sys.platform == "win32" else "linux"
+
+
+def asset_name(version: str) -> str:
+    return f"{APP_NAME}-{version}-{system_key()}.zip"
+
+
+def item_name() -> str:
+    """What the zip for this system holds: the app the user opens."""
+    if sys.platform == "darwin":
+        return f"{APP_NAME}.app"
+    return f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME
+
+
+def installed_app() -> Path | None:
+    """The running app (the .app on macOS, the program elsewhere) if it can be replaced in place, else None."""
+    exe = Path(sys.executable).resolve()
+    target = exe.parents[2] if sys.platform == "darwin" and len(exe.parents) > 2 else exe
+    if target.name != item_name() or not target.exists():
+        return None
+    if "/AppTranslocation/" in str(target):     # macOS runs it from a read-only copy (opened from Downloads)
+        return None
+    if not (os.access(target.parent, os.W_OK) and os.access(target, os.W_OK)):
+        return None
+    return target
+
+
+# --- the latest release ---
+
+def latest_release() -> dict | None:
+    """The latest release: version, page, and the URLs and sizes of its files by name. None if unknown."""
     try:
-        request = urllib.request.Request(LATEST_RELEASE, headers={"Accept": "application/vnd.github+json",
-                                                                  "User-Agent": "GMTCrewManager"})
-        with urllib.request.urlopen(request, timeout=TIMEOUT, context=_context()) as response:
+        with _open(LATEST_RELEASE, "application/vnd.github+json") as response:
             release = json.load(response)
         tag, page = release["tag_name"], release.get("html_url") or RELEASES_PAGE
         if not isinstance(tag, str) or not str(page).startswith("https://github.com/"):
             return None
-        return tag.lstrip("v"), page
+        files = {a["name"]: (a["browser_download_url"], int(a["size"])) for a in release.get("assets", [])
+                 if str(a.get("browser_download_url", "")).startswith(DOWNLOADS)}
+        return {"version": tag.lstrip("v"), "page": page, "files": files}
     except Exception:  # noqa: BLE001 - never let the check disturb the app
         return None
 
 
+def _download(url: str, size: int, to: Path) -> str:
+    """Downloads url to `to` and returns its SHA-256; raises if it is not `size` bytes."""
+    digest = hashlib.sha256()
+    part = to.with_name(to.name + ".part")
+    with _open(url) as response, open(part, "wb") as out:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            out.write(chunk)
+    if part.stat().st_size != size:
+        raise ValueError(f"{to.name}: {part.stat().st_size} bytes, expected {size}")
+    part.replace(to)
+    return digest.hexdigest()
+
+
+def _checksum(release: dict, name: str) -> str:
+    """The SHA-256 the release lists for one of its files."""
+    url, size = release["files"][CHECKSUMS]
+    if size > 1 << 16:
+        raise ValueError("checksum file too large")
+    with _open(url) as response:
+        text = response.read(1 << 16).decode("utf-8", "replace")
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            return parts[0]
+    raise ValueError(f"{name} is not in {CHECKSUMS}")
+
+
+def _unpack(archive: Path, into: Path) -> Path:
+    """Unpacks the zip and returns the app in it, checked as far as this system allows."""
+    if sys.platform == "darwin":
+        # ditto keeps the links and permissions inside the .app, which zipfile would lose.
+        subprocess.run(["ditto", "-x", "-k", str(archive), str(into)], check=True, capture_output=True)
+    else:
+        with zipfile.ZipFile(archive) as z:
+            for member in z.namelist():
+                if member.startswith(("/", "\\")) or ".." in Path(member).parts:
+                    raise ValueError(f"unsafe path in update: {member}")
+            z.extractall(into)
+    app = into / item_name()
+    if not app.exists():
+        raise ValueError(f"the update has no {item_name()}")
+    if sys.platform == "darwin":
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True, capture_output=True)
+    else:
+        app.chmod(0o755)
+    return app
+
+
+def prepare(release: dict, folder: Path) -> Path:
+    """Downloads, checks and unpacks the release's build for this system under `folder`; returns the new app."""
+    version = release["version"]
+    name = asset_name(version)
+    if name not in release["files"] or CHECKSUMS not in release["files"]:
+        raise ValueError(f"the release has no {name}")
+    staging = folder / version
+    app = staging / "app" / item_name()
+    ready = staging / "ready"
+    if ready.exists() and app.exists():     # downloaded on an earlier run
+        return app
+    if (staging / "failed").exists():       # it could not be put in place before: update by hand instead
+        raise ValueError(f"version {version} could not be installed")
+    shutil.rmtree(staging, ignore_errors=True)
+    (staging / "app").mkdir(parents=True)
+    expected = _checksum(release, name)
+    url, size = release["files"][name]
+    archive = staging / name
+    if _download(url, size, archive) != expected:
+        raise ValueError(f"{name} does not match its checksum")
+    app = _unpack(archive, staging / "app")
+    archive.unlink()
+    ready.write_text(version)
+    return app
+
+
+def staged(folder: Path, current: str) -> Path | None:
+    """The newest update downloaded on an earlier run and newer than this version, if there is one."""
+    best: tuple[tuple[int, ...], Path] | None = None
+    try:
+        for staging in folder.iterdir():
+            app = staging / "app" / item_name()
+            if (staging / "ready").exists() and app.exists() and newer(staging.name, current):
+                key = parse(staging.name)
+                if best is None or key > best[0]:
+                    best = (key, app)
+    except OSError:
+        return None
+    return best[1] if best else None
+
+
+def clean(folder: Path, current: str) -> None:
+    """Removes downloads for this version or older, and what an update on Windows left behind."""
+    try:
+        for staged in folder.iterdir():
+            if not newer(staged.name, current):
+                shutil.rmtree(staged, ignore_errors=True)
+    except OSError:
+        pass
+    if sys.platform == "win32":
+        installed = Path(sys.executable).resolve()
+        for old in installed.parent.glob(installed.name + ".old*"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+
+# --- putting it in place ---
+
+SWAP_SH = r"""#!/bin/sh
+# Puts the new app where the old one is once the app has exited, then optionally starts whichever is in place.
+# If the swap fails, the old app stays, and its download is marked so that it is not tried again.
+pid="$1"; new="$2"; target="$3"; relaunch="$4"
+staging="$(dirname "$(dirname "$new")")"
+start() {
+  [ "$relaunch" = 1 ] || return 0
+  if [ "$(uname)" = Darwin ]; then open "$target"; else nohup "$target" >/dev/null 2>&1 & fi
+}
+fail() { rm -f "$staging/ready"; touch "$staging/failed"; start; exit 1; }
+i=0
+while kill -0 "$pid" 2>/dev/null; do
+  sleep 0.5; i=$((i + 1)); [ "$i" -gt 240 ] && fail
+done
+old="$target.old-$$"
+mv "$target" "$old" || fail
+if mv "$new" "$target"; then
+  rm -rf "$old"
+else
+  mv "$old" "$target"; fail
+fi
+rm -rf "$staging"
+start
+"""
+
+SWAP_PS1 = r"""# Puts the new app where the old one is once the app has exited, then optionally starts whichever is in place.
+# If the swap fails, the old app stays, and its download is marked so that it is not tried again.
+param([int]$AppPid, [string]$New, [string]$Target, [string]$Relaunch)
+$staging = Split-Path (Split-Path $New)
+function Start-App { if ($Relaunch -eq "1") { Start-Process -FilePath $Target } }
+function Fail {
+  Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $staging "ready")
+  New-Item -ItemType File -Force (Join-Path $staging "failed") | Out-Null
+  Start-App; exit 1
+}
+try { Wait-Process -Id $AppPid -Timeout 120 -ErrorAction SilentlyContinue } catch {}
+$old = "$Target.old"
+for ($i = 0; $i -lt 60; $i++) {
+  try { if (Test-Path $old) { Remove-Item -Force $old }; Move-Item -Force $Target $old; break }
+  catch { Start-Sleep -Milliseconds 500 }
+}
+if (Test-Path $Target) { Fail }
+try { Move-Item -Force $New $Target } catch { Move-Item -Force $old $Target; Fail }
+for ($i = 0; $i -lt 20; $i++) { try { Remove-Item -Force $old; break } catch { Start-Sleep -Milliseconds 500 } }
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $staging
+Start-App
+"""
+
+
+def swap(new: Path, target: Path, relaunch: bool) -> None:
+    """Starts the helper that replaces target with new once this process has exited."""
+    folder = Path(tempfile.mkdtemp(prefix="gmt-update-"))
+    if sys.platform == "win32":
+        script = folder / "swap.ps1"
+        script.write_text(SWAP_PS1, encoding="utf-8")
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                          "-File", str(script), str(os.getpid()), str(new), str(target), "1" if relaunch else "0"],
+                         creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+    else:
+        script = folder / "swap.sh"
+        script.write_text(SWAP_SH)
+        subprocess.Popen(["/bin/sh", str(script), str(os.getpid()), str(new), str(target), "1" if relaunch else "0"],
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+
+
+# --- the notice on the page ---
+
 NOTICE = """(function () {
-  if (document.getElementById('gmt-update')) return;
+  var old = document.getElementById('gmt-update');
+  if (old) old.remove();
   var box = document.createElement('div');
   box.id = 'gmt-update';
   box.setAttribute('role', 'status');
@@ -66,7 +305,7 @@ NOTICE = """(function () {
     + 'background:#fff;color:#222;border:1px solid #ccc;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.15);'
     + 'font:14px -apple-system,"Segoe UI",sans-serif;line-height:1.4';
   var text = document.createElement('div');
-  text.textContent = 'Version ' + %(latest)s + ' is available. You have ' + %(current)s + '.';
+  text.textContent = %(text)s;
   var row = document.createElement('div');
   row.style.cssText = 'margin-top:8px;display:flex;gap:8px;justify-content:flex-end';
   function button(label, primary, action) {
@@ -79,7 +318,7 @@ NOTICE = """(function () {
     row.appendChild(b);
   }
   button('Later', false, function () { box.remove(); window.pywebview.api.dismiss(); });
-  button('Download', true, function () { window.pywebview.api.download(); });
+  button(%(primary)s, true, function () { window.pywebview.api[%(action)s](); });
   box.appendChild(text);
   box.appendChild(row);
   document.body.appendChild(box);
@@ -87,43 +326,101 @@ NOTICE = """(function () {
 
 
 class UpdateNotice:
-    """Checks for a newer release in the background, and shows the notice on each page while there is one.
+    """Finds, downloads and installs a newer release, and shows the notice on each page while there is one.
 
     Its public methods are what the page can call, as window.pywebview.api (pass it as the window's js_api).
     """
 
-    def __init__(self, current: str):
+    def __init__(self, current: str, folder: Path):
         self._current = current
-        self._latest: tuple[str, str] | None = None
+        self._folder = folder           # where updates are downloaded to, in the user's data folder
+        self._release: dict | None = None
+        self._ready: Path | None = None     # the new app, downloaded and checked
+        self._target: Path | None = None    # the installed app it replaces
         self._dismissed = False
+        self._started = False
+        self._lock = threading.Lock()
         self._window = None
 
+    def install_staged(self) -> bool:
+        """Called as the app starts, before its window: if an earlier run downloaded an update, starts installing
+        it and returns True, and the app should then exit at once (the new version opens in its place)."""
+        target = installed_app()
+        app = staged(self._folder, self._current) if target is not None else None
+        if app is None:
+            return False
+        self._ready, self._target = app, target
+        return self._install(relaunch=True)
+
     def attach(self, window) -> None:
-        """Shows the notice on every page the window loads, once the check has found a newer release."""
+        """Shows the notice on every page the window loads, once there is something to show."""
         self._window = window
         window.events.loaded += self._show
+        # However the app is quit, its window closes first. On macOS quitting ends the process from Cocoa, so code
+        # after webview.start() never runs: start installing here. "closing" waits for this, unlike "closed",
+        # whose handlers run on a thread the exit may not wait for. It returns None, so it never cancels the close.
+        window.events.closing += self.install_on_exit
         threading.Thread(target=self._check, name="update-check", daemon=True).start()
 
     def _check(self) -> None:
+        clean(self._folder, self._current)
         release = latest_release()
-        if release and newer(release[0], self._current):
-            self._latest = release
-            self._show()
+        if not release or not newer(release["version"], self._current):
+            return
+        self._release = release
+        target = installed_app()
+        if target is not None:
+            try:
+                self._ready = prepare(release, self._folder)
+                self._target = target
+            except Exception:  # noqa: BLE001 - fall back to downloading by hand
+                staging = self._folder / release["version"]
+                if not (staging / "failed").exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+        self._show()
 
     def _show(self, *_) -> None:
-        if self._latest is None or self._dismissed or self._window is None:
+        if self._release is None or self._dismissed or self._window is None:
             return
+        version = self._release["version"]
+        if self._ready:
+            text = f"Version {version} is ready. It will be installed when you quit, or restart now."
+            primary, action = "Restart now", "restart"
+        else:
+            text = f"Version {version} is available. You have {self._current}."
+            primary, action = "Download", "download"
         try:
             url = self._window.get_current_url() or ""
             if url.startswith("http://127.0.0.1:"):     # the app's own pages, not the starting screen
-                self._window.evaluate_js(NOTICE % {"latest": json.dumps(self._latest[0]),
-                                                   "current": json.dumps(self._current)})
+                self._window.evaluate_js(NOTICE % {"text": json.dumps(text), "primary": json.dumps(primary),
+                                                   "action": json.dumps(action)})
         except Exception:  # noqa: BLE001 - a notice that cannot be shown is simply not shown
             pass
 
+    def _install(self, relaunch: bool) -> bool:
+        """Starts the swap, once. True if it started."""
+        with self._lock:
+            if self._started or not (self._ready and self._target):
+                return False
+            try:
+                swap(self._ready, self._target, relaunch)
+            except Exception:  # noqa: BLE001 - the installed app stays as it is
+                return False
+            self._started = True
+            return True
+
     def download(self) -> None:
-        if self._latest:
-            webbrowser.open(self._latest[1])
+        if self._release:
+            webbrowser.open(self._release["page"])
 
     def dismiss(self) -> None:
         self._dismissed = True
+
+    def restart(self) -> None:
+        """Installs the update and starts it: the swap waits for this app to close, which it does now."""
+        if self._install(relaunch=True) and self._window is not None:
+            self._window.destroy()
+
+    def install_on_exit(self) -> None:
+        """Called as the app quits: puts a downloaded update in place, without starting it."""
+        self._install(relaunch=False)

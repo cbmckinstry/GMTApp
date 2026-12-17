@@ -1,5 +1,6 @@
 # Builds the app on every system and gathers the builds into one folder, GMTCrewManager-<version>, with Mac,
-# Windows and Linux subfolders. Pushing a tag like v1.2.0 publishes that folder as one zip on a GitHub Release
+# Windows and Linux subfolders. Pushing a tag like v1.2.0 publishes that folder as one zip on a GitHub Release,
+# with one zip per system and their SHA256SUMS.txt for the app to update itself from,
 # in the public download repository;
 # "Run workflow" on the Actions tab only builds (the folder is attached to the run).
 name: Build and release
@@ -89,10 +90,30 @@ jobs:
           ditto -c -k --norsrc --noextattr --keepParent "dist/$folder" "dist/$folder.zip"
           echo "file=dist/$folder.zip" >> "$GITHUB_OUTPUT"
 
+      # One zip per system holding just its app, which the app downloads to update itself (updates.py), and
+      # their checksums, which it checks the download against.
+      - name: Zip each system for updates
+        run: |
+          folder=$(cd dist && ls -d GMTCrewManager-*/ | head -1)
+          folder=${folder%/}
+          version=${folder#GMTCrewManager-}
+          zip_one() {     # subfolder, app in it, system key
+            if [ -e "dist/$folder/$1/$2" ]; then
+              ditto -c -k --norsrc --noextattr --keepParent "dist/$folder/$1/$2" "dist/GMTCrewManager-$version-$3.zip"
+            fi
+          }
+          zip_one "Mac (Apple Silicon)" GMTCrewManager.app mac-arm64
+          zip_one "Mac (Intel)" GMTCrewManager.app mac-x64
+          zip_one "Windows" GMTCrewManager.exe windows
+          zip_one "Linux" GMTCrewManager linux
+          (cd dist && shasum -a 256 GMTCrewManager-$version-*.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
       - uses: actions/upload-artifact@v4
         with:
           name: all-systems
-          path: ${{ steps.zip.outputs.file }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
 
       # Releases go to the public download repository, so the source here can stay private. RELEASE_TOKEN is a
       # token that can write to it (fine-grained: Contents read and write on that repository).
@@ -101,4 +122,6 @@ jobs:
         with:
           repository: cbmckinstry/GMTDownload
           token: ${{ secrets.RELEASE_TOKEN }}
-          files: ${{ steps.zip.outputs.file }}
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt

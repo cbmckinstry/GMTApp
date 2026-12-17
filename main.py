@@ -116,8 +116,10 @@ def main() -> None:
 
     base = resource_dir()
     services = Services(base)
-    # Only a built app checks for a newer release: run from source, VERSION is not the released number.
-    notice = UpdateNotice(version(base)) if getattr(sys, "frozen", False) else None
+    # Only a built app updates itself: run from source, VERSION is not the released number.
+    notice = UpdateNotice(version(base), data_dir() / "updates") if getattr(sys, "frozen", False) else None
+    if notice and notice.install_staged():
+        return      # an update downloaded last time goes in place now, and opens once this has exited
     window = webview.create_window(f"{APP_NAME} {version(base)}",
                                    html=STARTING_PAGE.format(title=APP_NAME, message="Starting…"),
                                    width=1280, height=900, min_size=(800, 600), js_api=notice)
@@ -127,6 +129,8 @@ def main() -> None:
         webview.start(services.start, window)    # runs services.start on a background thread
     finally:
         services.stop()
+        if notice:
+            notice.install_on_exit()    # a downloaded update goes in place once this process has exited
 
 
 if __name__ == "__main__":

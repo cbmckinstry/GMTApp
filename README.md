@@ -19,8 +19,10 @@ GMTCrewManager-<version>/
 ```
 
 To update, replace the app with the newer one. Saved results are kept outside the app, so they survive updates.
-The app checks for a newer release when it starts and, if there is one, shows a notice with a button that opens
-the download page (`updates.py`; built apps only).
+After that the app updates itself (`updates.py`; built apps only). When it opens it checks for a newer release and
+downloads it in the background; the update goes in place when the app quits (or at once, with **Restart now**),
+in the same spot, so a Dock or taskbar shortcut keeps working. If it cannot (for example the app's folder is not
+writable, or on a Mac it was opened straight from Downloads), it shows a notice with a button to the download page.
 On Mac you can move the app to **Applications**. On Windows the app unpacks itself each time it starts, so it
 takes a few seconds to open.
 
@@ -42,8 +44,9 @@ Saved results are kept in:
    git tag v1.1.0
    git push origin v1.1.0
    ```
-4. The **Build and release** workflow builds every system and publishes the release with the zip above to
-   GMTDownload (about 15 minutes). Users then download the new file to update. This needs a
+4. The **Build and release** workflow builds every system and publishes the release with the zip above (plus one
+   zip per system and `SHA256SUMS.txt`, which installed apps update themselves from) to
+   GMTDownload (about 15 minutes). Installed apps from this version on update themselves; older ones download it. This needs a
    `RELEASE_TOKEN` secret here: a fine-grained token with Contents read and write on GMTDownload.
 
 To build without publishing, open the **Actions** tab, choose **Build and release**, then **Run workflow**; the
@@ -97,4 +100,4 @@ runs on the kind of system it was made on.
 | `packaging/app-icon.png` | The app icon; replace it with a square 1024 x 1024 PNG for a sharp icon |
 | `.github/workflows/release.yml` | Builds every system and publishes releases |
 | `VERSION` | The version number shown in the window title |
-| `updates.py` | Checks GitHub for a newer release and shows the notice |
+| `updates.py` | Updates the app: finds, downloads, checks and installs a newer release |
