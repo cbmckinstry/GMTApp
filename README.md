@@ -28,9 +28,9 @@ Saved results are kept in:
 
 ## Publishing a new version
 
-1. Change what you need and update the number in `VERSION` (for example `1.1.0`).
+1. Change what you need.
 2. Commit and push.
-3. Tag the commit with the same number and push the tag:
+3. Tag the commit with the new version number and push the tag; the tag sets the version:
    ```
    git tag v1.1.0
    git push origin v1.1.0
@@ -90,5 +90,4 @@ runs on the kind of system it was made on.
 | `packaging/build.py` | Builds the app for the current system |
 | `packaging/app-icon.png` | The app icon; replace it with a square 1024 x 1024 PNG for a sharp icon |
 | `.github/workflows/release.yml` | Builds every system and publishes releases |
-| `VERSION` | The version number shown in the window title |
 | `updates.py` | Updates the app: finds, downloads, checks and installs a newer release |

@@ -116,7 +116,7 @@ def main() -> None:
 
     base = resource_dir()
     services = Services(base)
-    # Only a built app updates itself: run from source, VERSION is not the released number.
+    # Only a built app updates itself: run from source, there is no released version number.
     notice = UpdateNotice(version(base), data_dir() / "updates") if getattr(sys, "frozen", False) else None
     if notice and notice.install_staged():
         return      # an update downloaded last time goes in place now, and opens once this has exited

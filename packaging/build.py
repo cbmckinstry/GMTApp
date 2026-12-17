@@ -12,7 +12,8 @@ version, with a subfolder per system:
         Linux/                GMTCrewManager
 Each system has to be built on that system, so a local build fills in only its own subfolder; the release
 workflow builds all of them and publishes the whole folder as one zip.
-The version is APP_VERSION from the environment (the release workflow sets it from the tag), else VERSION.
+The version is APP_VERSION from the environment (the release workflow sets it from the tag), else "dev": a build
+with no version never updates itself.
 The app icon is made from packaging/app-icon.png (best as a square PNG of 1024 x 1024).
 """
 from __future__ import annotations
@@ -53,7 +54,7 @@ Linux     Run the GMTCrewManager file.
 
 
 def app_version() -> str:
-    return os.environ.get("APP_VERSION", "").strip().lstrip("v") or (PROJECT / "VERSION").read_text().strip()
+    return os.environ.get("APP_VERSION", "").strip().lstrip("v") or "dev"
 
 
 def chip() -> str:
