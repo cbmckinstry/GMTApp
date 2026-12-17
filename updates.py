@@ -1,14 +1,14 @@
 """Keeps the built app up to date.
 
 At startup the app asks GitHub for the latest release in the public download repository. If it is newer than this
-version, it downloads that release's build for this system in the background, checks it against the release's
-SHA256SUMS.txt and unpacks it into the data folder. The page then offers to restart into it; otherwise it is put in
+version, it downloads that release's build for this system in the background, checks it against the SHA-256 GitHub
+reports for that file and unpacks it into the data folder. The page then offers to restart into it; otherwise it is put in
 place when the app quits. A small helper does the swap once the app has exited: the new app goes exactly where the
 old one was, so a Dock or taskbar shortcut keeps working, and saved results (kept outside the app) are untouched.
 
 If the update cannot be installed this way (the app's folder is not writable, macOS runs it from a read-only copy,
 the release has no build for this system, or the download fails its check), the page instead shows a notice with a
-button that opens the release page, and the user replaces the app by hand. Any failure leaves the installed app as
+button that opens the download page, and the user replaces the app by hand. Any failure leaves the installed app as
 it is.
 """
 from __future__ import annotations
@@ -33,6 +33,7 @@ APP_NAME = "GMTCrewManager"
 REPOSITORY = "cbmckinstry/GMTDownload"
 LATEST_RELEASE = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases/latest"
+DOWNLOAD_PAGE = "https://cbmckinstry.github.io/GMTDownload/"     # the page people download the app from
 DOWNLOADS = f"https://github.com/{REPOSITORY}/releases/download/"   # every file we fetch must come from here
 CHECKSUMS = "SHA256SUMS.txt"
 TIMEOUT = 30    # seconds without data before a request gives up
@@ -102,15 +103,20 @@ def installed_app() -> Path | None:
 # --- the latest release ---
 
 def latest_release() -> dict | None:
-    """The latest release: version, page, and the URLs and sizes of its files by name. None if unknown."""
+    """The latest release: version, page, and each file's URL, size and SHA-256 (if GitHub gives it) by name.
+    None if unknown."""
     try:
         with _open(LATEST_RELEASE, "application/vnd.github+json") as response:
             release = json.load(response)
         tag, page = release["tag_name"], release.get("html_url") or RELEASES_PAGE
         if not isinstance(tag, str) or not str(page).startswith("https://github.com/"):
             return None
-        files = {a["name"]: (a["browser_download_url"], int(a["size"])) for a in release.get("assets", [])
-                 if str(a.get("browser_download_url", "")).startswith(DOWNLOADS)}
+        files = {}
+        for a in release.get("assets", []):
+            if str(a.get("browser_download_url", "")).startswith(DOWNLOADS):
+                digest = str(a.get("digest") or "")
+                sha256 = digest[7:] if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) else None
+                files[a["name"]] = (a["browser_download_url"], int(a["size"]), sha256)
         return {"version": tag.lstrip("v"), "page": page, "files": files}
     except Exception:  # noqa: BLE001 - never let the check disturb the app
         return None
@@ -131,8 +137,14 @@ def _download(url: str, size: int, to: Path) -> str:
 
 
 def _checksum(release: dict, name: str) -> str:
-    """The SHA-256 the release lists for one of its files."""
-    url, size = release["files"][CHECKSUMS]
+    """The SHA-256 of one of the release's files: as GitHub reports it, else from the release's SHA256SUMS.txt (as
+    releases had before GitHub reported it)."""
+    sha256 = release["files"][name][2]
+    if sha256:
+        return sha256
+    if CHECKSUMS not in release["files"]:
+        raise ValueError(f"no checksum for {name}")
+    url, size, _ = release["files"][CHECKSUMS]
     if size > 1 << 16:
         raise ValueError("checksum file too large")
     with _open(url) as response:
@@ -169,7 +181,7 @@ def prepare(release: dict, folder: Path) -> Path:
     """Downloads, checks and unpacks the release's build for this system under `folder`; returns the new app."""
     version = release["version"]
     name = asset_name(version)
-    if name not in release["files"] or CHECKSUMS not in release["files"]:
+    if name not in release["files"]:
         raise ValueError(f"the release has no {name}")
     staging = folder / version
     app = staging / "app" / item_name()
@@ -181,7 +193,7 @@ def prepare(release: dict, folder: Path) -> Path:
     shutil.rmtree(staging, ignore_errors=True)
     (staging / "app").mkdir(parents=True)
     expected = _checksum(release, name)
-    url, size = release["files"][name]
+    url, size, _ = release["files"][name]
     archive = staging / name
     if _download(url, size, archive) != expected:
         raise ValueError(f"{name} does not match its checksum")
@@ -410,8 +422,7 @@ class UpdateNotice:
             return True
 
     def download(self) -> None:
-        if self._release:
-            webbrowser.open(self._release["page"])
+        webbrowser.open(DOWNLOAD_PAGE)
 
     def dismiss(self) -> None:
         self._dismissed = True

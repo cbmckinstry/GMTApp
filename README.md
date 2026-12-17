@@ -6,19 +6,10 @@ version and shares no data with it.
 
 ## Install or update
 
-Download `GMTCrewManager-<version>.zip` from the latest release of the public download repository,
-[GMTDownload](https://github.com/cbmckinstry/GMTDownload/releases/latest), and unzip it. Open the folder for your system and double-click the app; it holds everything it needs.
+Download it from the [download page](https://cbmckinstry.github.io/GMTDownload/) (`index.html` in the public
+GMTDownload repository), which offers the one file for your system: a zip holding the app, which holds everything
+it needs. Saved results are kept outside the app, so they survive updates.
 
-```
-GMTCrewManager-<version>/
-  How to install.txt
-  Mac (Apple Silicon)/  GMTCrewManager.app      M1 and newer
-  Mac (Intel)/          GMTCrewManager.app      older Macs
-  Windows/              GMTCrewManager.exe
-  Linux/                GMTCrewManager
-```
-
-To update, replace the app with the newer one. Saved results are kept outside the app, so they survive updates.
 After that the app updates itself (`updates.py`; built apps only). When it opens it checks for a newer release and
 downloads it in the background; the update goes in place when the app quits (or at once, with **Restart now**),
 in the same spot, so a Dock or taskbar shortcut keeps working. If it cannot (for example the app's folder is not
@@ -44,13 +35,13 @@ Saved results are kept in:
    git tag v1.1.0
    git push origin v1.1.0
    ```
-4. The **Build and release** workflow builds every system and publishes the release with the zip above (plus one
-   zip per system and `SHA256SUMS.txt`, which installed apps update themselves from) to
-   GMTDownload (about 15 minutes). Installed apps from this version on update themselves; older ones download it. This needs a
+4. The **Build and release** workflow builds every system and publishes one zip per system,
+   `GMTCrewManager-<version>-<mac-arm64|mac-x64|windows|linux>.zip`, as a release on GMTDownload (about 15
+   minutes). The download page offers them, and installed apps update themselves from them. This needs a
    `RELEASE_TOKEN` secret here: a fine-grained token with Contents read and write on GMTDownload.
 
 To build without publishing, open the **Actions** tab, choose **Build and release**, then **Run workflow**; the
-zip is attached to that run.
+zips, and one zip of every system together, are attached to that run.
 
 ## The shared core
 
